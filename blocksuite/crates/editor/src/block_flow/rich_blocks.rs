@@ -222,7 +222,7 @@ impl FlowPass<'_> {
 
         if let Some(pdf) = pdf_preview {
             let header_h = 40.0;
-            let footer_h = 40.0;
+            let footer_h = 52.0;
             let pad = 12.0;
             let max_img_w = (width - 2.0 * pad).max(60.0);
             let aspect = if pdf.width_pt > 0.0 {
@@ -308,8 +308,8 @@ impl FlowPass<'_> {
             });
 
             let footer_y = total_h - footer_h;
-            let btn_w = 64.0;
-            let btn_h = 28.0;
+            let btn_w = 72.0;
+            let btn_h = 44.0;
             let btn_y = footer_y + (footer_h - btn_h) / 2.0;
             let center_x = width / 2.0;
             let label_w = 104.0;
@@ -333,20 +333,21 @@ impl FlowPass<'_> {
                 self.palette.text_primary,
             );
             for (rect, text) in [(prev_rect, "Prev"), (next_rect, "Next")] {
+                let visual = FlowRect::new(rect.x, rect.y + 6.0, rect.w, 32.0);
                 prims.push(Prim::Quad {
-                    rect,
+                    rect: visual,
                     fill: Some(self.palette.background),
                     border: Some(self.palette.border),
-                    radius: 6.0,
+                    radius: 8.0,
                     dashed: false,
                 });
                 prims.push(Prim::Text {
-                    x: rect.x,
-                    y: rect.y + 4.0,
+                    x: visual.x,
+                    y: visual.y + 6.0,
                     layout: self.plain_inline(
                         text,
                         btn_style.clone(),
-                        rect.w,
+                        visual.w,
                         20.0,
                         InlineAlign::Center,
                     ),
@@ -363,7 +364,7 @@ impl FlowPass<'_> {
             );
             prims.push(Prim::Text {
                 x: center_x - label_w / 2.0,
-                y: footer_y + 10.0,
+                y: footer_y + 16.0,
                 layout: self.plain_inline(
                     &page_label,
                     page_style,

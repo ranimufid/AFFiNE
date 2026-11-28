@@ -385,6 +385,28 @@ impl Overlays {
                     effects.redraw = true;
                 }
             }
+            OverlayEvent::ToggleCodeWrap(block_id) => {
+                if let Some(scene) = scene
+                    && let Some(BlockContent::Code { wrap, .. }) =
+                        scene.snapshot.block(&block_id).map(|node| &node.content)
+                {
+                    effects.edits.push(DocEdit::SetProp {
+                        block_id,
+                        key: "prop:wrap",
+                        value: if *wrap { Any::False } else { Any::True },
+                    });
+                    effects.redraw = true;
+                }
+            }
+            OverlayEvent::SetCodeLanguage { block_id, language } => {
+                effects.edits.push(DocEdit::SetProp {
+                    block_id,
+                    key: "prop:language",
+                    value: super::helpers::normalize_code_language(&language),
+                });
+                effects.redraw = true;
+            }
+            OverlayEvent::ToggleCodePreview(_) | OverlayEvent::ExternalEmbedInteract { .. } => {}
             OverlayEvent::DragStart(block_id) => {
                 self.close_slash(now_ms);
                 self.close_link_field();

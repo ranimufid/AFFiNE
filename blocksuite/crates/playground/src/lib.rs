@@ -9,8 +9,11 @@ pub use blocksuite_editor::{
     directory, rich_text, surface, theme,
 };
 mod chrome;
+mod doc_panel;
 pub mod edgeless;
 pub mod editor_session;
+#[cfg(test)]
+mod embed_preview_tests;
 mod layout_cache;
 pub mod overlays;
 pub mod room_client;
@@ -23,6 +26,9 @@ pub mod wasm_crdt;
 #[cfg(target_family = "wasm")]
 mod wasm_preview;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use block_flow::ensure_native_preview_providers_installed;
+pub use doc_panel::{DocPanelTab, DocStats, TocHeading, compute_doc_stats, extract_toc_headings};
 pub use showcase::seed_showcase_doc;
 #[cfg(target_arch = "wasm32")]
 pub use view_room::wasm_main;
@@ -298,6 +304,10 @@ pub struct PlaygroundView {
     pub(crate) image_picker: Option<ImagePickerFn>,
     /// Timer that ends a code block's `Copied` label; a newer copy replaces it.
     pub(crate) copied_timer: Option<Task<()>>,
+    /// Active TOC Outline / DocInfo side panel tab, when open.
+    pub(crate) doc_panel_tab: Option<DocPanelTab>,
+    /// Vertical scroll offset for the TOC Outline heading list.
+    pub(crate) doc_panel_scroll_y: f32,
     pub(crate) _tasks: Vec<Task<()>>,
 }
 
@@ -358,6 +368,9 @@ impl PlaygroundView {
             ),
         };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        block_flow::ensure_native_preview_providers_installed();
+
         let default_doc_directory = directory::InMemoryDocDirectory::with_namespace(format!(
             "doc:{:x}",
             state.awareness.local_client_id()
@@ -392,6 +405,8 @@ impl PlaygroundView {
             keyboard_toolbar_dismissed: false,
             last_keyboard_inset: 0.0,
             table_cell: None,
+            doc_panel_tab: None,
+            doc_panel_scroll_y: 0.0,
             suppress_unselected_root_input: false,
             last_opened_embed_doc: None,
             blob_fetches: BTreeMap::new(),

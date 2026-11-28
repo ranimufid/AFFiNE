@@ -5,10 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, RichText, TextAlign as BlockAlign},
-    schema::ParagraphType,
-};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, RichText, TextAlign as BlockAlign};
 use ui::{FontWeight, Hsla, SharedString, TextAlign, Window};
 
 use crate::{
@@ -24,6 +21,12 @@ pub struct BlockFlow {
     bodies: HashMap<String, (u64, Rc<BlockBody>)>,
     database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
     pub database_state: crate::database::DatabaseFlowState,
+    /// `affine:code` block ids currently toggled into visual preview mode (zero CRDT writeback).
+    pub code_preview_blocks: BTreeSet<String>,
+    /// Transient four-state interaction map for external embed cards (`showOverlay` shield).
+    pub embed_states: HashMap<String, EmbedCardState>,
+    /// True whenever a modal/popover/drawer/panel is open above the page (`embed.no_overlay_punchthrough`).
+    pub embeds_shielded: bool,
 }
 
 pub(super) struct FlowPass<'a> {
@@ -36,6 +39,9 @@ pub(super) struct FlowPass<'a> {
     pub(super) next: HashMap<String, (u64, Rc<BlockBody>)>,
     pub(super) database_state: &'a crate::database::DatabaseFlowState,
     pub(super) database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
+    pub(super) code_preview_blocks: &'a BTreeSet<String>,
+    pub(super) embed_states: &'a HashMap<String, EmbedCardState>,
+    pub(super) embeds_shielded: bool,
     pub(super) blocks: Vec<FlowBlock>,
     pub(super) stats: FlowStats,
     pub(super) y: f32,
@@ -84,6 +90,9 @@ impl BlockFlow {
             next: HashMap::new(),
             database_state: &self.database_state,
             database_hits: std::mem::take(&mut self.database_hits),
+            code_preview_blocks: &self.code_preview_blocks,
+            embed_states: &self.embed_states,
+            embeds_shielded: self.embeds_shielded,
             blocks: Vec::new(),
             stats: FlowStats::default(),
             y: 0.0,
@@ -180,6 +189,9 @@ impl BlockFlow {
             next: HashMap::new(),
             database_state: &self.database_state,
             database_hits: std::mem::take(&mut self.database_hits),
+            code_preview_blocks: &self.code_preview_blocks,
+            embed_states: &self.embed_states,
+            embeds_shielded: self.embeds_shielded,
             blocks: Vec::new(),
             stats: FlowStats::default(),
             y: 0.0,
@@ -199,45 +211,6 @@ impl BlockFlow {
             stats: pass.stats,
         }
     }
-}
-
-fn heading_level(node: &BlockNode) -> Option<u8> {
-    match &node.content {
-        BlockContent::Paragraph { kind, .. } => match kind {
-            ParagraphType::H1 => Some(1),
-            ParagraphType::H2 => Some(2),
-            ParagraphType::H3 => Some(3),
-            ParagraphType::H4 => Some(4),
-            ParagraphType::H5 => Some(5),
-            ParagraphType::H6 => Some(6),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn node_has_gutter_chevron(kind: FlowKind, node: &BlockNode) -> bool {
-    use blocksuite_playground_doc::schema::ListType;
-    if heading_level(node).is_some() {
-        return true;
-    }
-    let supports_fold = matches!(
-        kind,
-        FlowKind::Paragraph(ParagraphType::Text | ParagraphType::Quote)
-            | FlowKind::List(ListType::Bulleted | ListType::Numbered | ListType::Todo)
-    );
-    supports_fold
-        && (!node.children.is_empty()
-            || matches!(
-                node.content,
-                BlockContent::List {
-                    collapsed: true,
-                    ..
-                } | BlockContent::Paragraph {
-                    collapsed: true,
-                    ..
-                }
-            ))
 }
 
 impl<'a> FlowPass<'a> {
@@ -351,18 +324,22 @@ impl<'a> FlowPass<'a> {
                     self.input.utc_offset_for(p.updated_at_ms)
                 });
             let db_sig = matches!(node.content, BlockContent::Database(_)).then(|| {
-                let offset_min = self.input.utc_offset_for(self.database_state.clock_ms);
-                let today_day = (self
+                let off = i64::from(self.input.utc_offset_for(self.database_state.clock_ms));
+                let day = self
                     .database_state
                     .clock_ms
-                    .saturating_add(i64::from(offset_min) * 60_000))
-                .div_euclid(86_400_000);
+                    .saturating_add(off * 60_000)
+                    .div_euclid(86_400_000);
                 (
                     self.database_state.state_for(&node.id),
                     self.database_state.mobile_readonly,
-                    today_day,
+                    day,
                 )
             });
+            let code_preview_active = matches!(node.content, BlockContent::Code { .. })
+                && self.code_preview_blocks.contains(&node.id);
+            let embed_card_state = matches!(node.content, BlockContent::ExternalEmbed { .. })
+                .then(|| self.effective_embed_state(&node.id));
             let fingerprint = (
                 &node.content,
                 node.children.is_empty(),
@@ -375,6 +352,7 @@ impl<'a> FlowPass<'a> {
                 block_utc_offset,
                 surface_ref_sig,
                 db_sig,
+                (code_preview_active, embed_card_state),
             );
             let body = self.body(&node.id, &fingerprint, |pass| {
                 pass.block_body(node, width, list_depth, align)
@@ -678,6 +656,12 @@ impl<'a> FlowPass<'a> {
                 text,
                 caption,
             } => {
+                if self.code_preview_blocks.contains(&node.id)
+                    && let Some(kind) = CodePreviewKind::from_language(language)
+                    && super::code_preview::code_preview_supported(kind)
+                {
+                    return self.code_preview_body(kind, language, text, caption, width);
+                }
                 let explicit_line_number =
                     node.props.get("prop:lineNumber").and_then(|v| v.as_bool());
                 self.code_body(
@@ -751,6 +735,26 @@ impl<'a> FlowPass<'a> {
                 ref_flavour,
                 caption,
             } => self.surface_ref_body(&node.id, reference, ref_flavour, caption, width),
+            BlockContent::ExternalEmbed {
+                kind,
+                url,
+                title,
+                description,
+                html,
+                caption,
+            } => {
+                let effective = self.effective_embed_state(&node.id);
+                self.external_embed_body(
+                    *kind,
+                    url,
+                    title.as_deref(),
+                    description.as_deref(),
+                    html.as_deref(),
+                    caption,
+                    effective,
+                    width,
+                )
+            }
             BlockContent::Database(db) => self.database_body(&node.id, db, width),
             _ => self.unknown_body(&node.flavour, &node.id, width),
         }
